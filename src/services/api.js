@@ -1,7 +1,9 @@
 import axios from 'axios'
 import { accessToken } from './tokenStore'
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api'
+// "/api" goes through the dev/preview server proxy (see vite.config.js); in production the
+// app and the API are served from the same origin.
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api'
 
 const api = axios.create({
   baseURL: API_BASE_URL,
