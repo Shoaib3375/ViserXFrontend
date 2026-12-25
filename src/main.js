@@ -2,18 +2,25 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
 import { useAuth } from './composables/useAuth'
-import { setUnauthorizedHandler } from './services/api'
+import { setSessionHandlers } from './services/api'
 import './style.css'
 
-// Any 401 from the API means the token expired or was invalidated: end the
-// session and send the user to the login page, remembering where they were.
-setUnauthorizedHandler(() => {
-  useAuth().clearSession()
+const auth = useAuth()
 
-  const current = router.currentRoute.value
-  if (current.name !== 'login') {
-    router.replace({ name: 'login', query: { redirect: current.fullPath, expired: '1' } })
-  }
+setSessionHandlers({
+  // A 401 first tries to renew the access token with the refresh-token cookie.
+  refresh: () => auth.refresh(),
+
+  // No valid refresh token either: end the session and send the user to the login
+  // page, remembering where they were.
+  unauthorized: () => {
+    auth.clearSession()
+
+    const current = router.currentRoute.value
+    if (current.name !== 'login') {
+      router.replace({ name: 'login', query: { redirect: current.fullPath, expired: '1' } })
+    }
+  },
 })
 
 createApp(App).use(router).mount('#app')

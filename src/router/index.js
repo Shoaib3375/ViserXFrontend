@@ -77,17 +77,32 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
 })
 
-router.beforeEach((to) => {
+let sessionRestoreAttempted = false
+
+router.beforeEach(async (to) => {
   const auth = useAuth()
+  let refreshedInThisNavigation = false
+
+  // The access token lives in memory only, so a page load starts without one. The first
+  // navigation restores the session from the HttpOnly refresh-token cookie, if there is one.
+  if (!sessionRestoreAttempted) {
+    sessionRestoreAttempted = true
+    if (!auth.isAuthenticated()) {
+      refreshedInThisNavigation = true
+      await auth.refresh()
+    }
+  }
 
   if (to.matched.some((record) => record.meta.requiresAuth) && !auth.isAuthenticated()) {
-    // A stored token that has expired is dropped, and the login page says why.
-    const expired = auth.hasToken()
-    auth.clearSession()
+    // The token expired while the app was open: renew it once before giving up.
+    const hadSession = auth.hasToken()
+    const renewed = !refreshedInThisNavigation && (await auth.refresh())
 
-    return {
-      name: 'login',
-      query: { redirect: to.fullPath, ...(expired ? { expired: '1' } : {}) },
+    if (!renewed) {
+      return {
+        name: 'login',
+        query: { redirect: to.fullPath, ...(hadSession ? { expired: '1' } : {}) },
+      }
     }
   }
 

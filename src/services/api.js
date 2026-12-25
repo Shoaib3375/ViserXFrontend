@@ -11,23 +11,29 @@ const api = axios.create({
   timeout: 20000,
 })
 
-// A 401 from these endpoints means "wrong credentials" or "already signed out",
-// not "the session expired", so they never trigger the global redirect.
-const SESSION_EXEMPT_PATHS = ['/login', '/logout']
+// A 401 from these endpoints is final: wrong credentials, or no valid refresh token.
+const NO_REFRESH_PATHS = ['/login', '/register', '/refresh']
 
+let refreshHandler = null
 let unauthorizedHandler = null
 
 /**
- * Registers the callback that runs when the API rejects the token (HTTP 401).
- * main.js connects it to the router, so this module never imports the router.
+ * Connects the client to the session logic without importing it (avoids circular imports):
+ * - refresh(): resolves to a new access token, or null when the session is over;
+ * - unauthorized(): ends the session in the UI (main.js redirects to the login page).
  */
-export function setUnauthorizedHandler(handler) {
-  unauthorizedHandler = handler
+export function setSessionHandlers({ refresh, unauthorized }) {
+  refreshHandler = refresh
+  unauthorizedHandler = unauthorized
 }
 
-function isSessionExempt(config) {
-  const url = (config?.url ?? '').split('?')[0].replace(/\/+$/, '')
-  return SESSION_EXEMPT_PATHS.some((path) => url === path || url.endsWith(path))
+function pathOf(config) {
+  return (config?.url ?? '').split('?')[0].replace(/\/+$/, '')
+}
+
+function isOneOf(config, paths) {
+  const path = pathOf(config)
+  return paths.some((candidate) => path === candidate || path.endsWith(candidate))
 }
 
 api.interceptors.request.use((config) => {
@@ -40,9 +46,26 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401 && unauthorizedHandler && !isSessionExempt(error.config)) {
-      unauthorizedHandler(error)
+  async (error) => {
+    const { config, response } = error
+
+    if (response?.status !== 401 || !config || isOneOf(config, NO_REFRESH_PATHS)) {
+      return Promise.reject(error)
+    }
+
+    // The access token expired or was revoked: get a new one once, then replay the request.
+    if (!config.retriedAfterRefresh && refreshHandler) {
+      const token = await refreshHandler()
+      if (token) {
+        config.retriedAfterRefresh = true
+        config.headers.Authorization = `Bearer ${token}`
+        return api.request(config)
+      }
+    }
+
+    // Logging out clears the session itself, whatever the server answers.
+    if (!isOneOf(config, ['/logout'])) {
+      unauthorizedHandler?.()
     }
     return Promise.reject(error)
   },
