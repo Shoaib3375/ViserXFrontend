@@ -42,6 +42,25 @@ const routes = [
         props: true,
         meta: { title: 'Edit product' },
       },
+      {
+        path: 'categories',
+        name: 'categories',
+        component: () => import('@/views/categories/CategoryListView.vue'),
+        meta: { title: 'Categories' },
+      },
+      {
+        path: 'categories/create',
+        name: 'categories.create',
+        component: () => import('@/views/categories/CategoryCreateView.vue'),
+        meta: { title: 'Add category' },
+      },
+      {
+        path: 'categories/:id(\\d+)/edit',
+        name: 'categories.edit',
+        component: () => import('@/views/categories/CategoryEditView.vue'),
+        props: true,
+        meta: { title: 'Edit category' },
+      },
     ],
   },
   {
