@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
+import { updateFlashOnRouteChange } from '@/composables/useFlash'
 
 const APP_NAME = 'ViserX Admin'
 
@@ -21,6 +22,25 @@ const routes = [
         name: 'dashboard',
         component: () => import('@/views/DashboardView.vue'),
         meta: { title: 'Dashboard' },
+      },
+      {
+        path: 'products',
+        name: 'products',
+        component: () => import('@/views/products/ProductListView.vue'),
+        meta: { title: 'Products' },
+      },
+      {
+        path: 'products/create',
+        name: 'products.create',
+        component: () => import('@/views/products/ProductCreateView.vue'),
+        meta: { title: 'Add product' },
+      },
+      {
+        path: 'products/:id(\\d+)/edit',
+        name: 'products.edit',
+        component: () => import('@/views/products/ProductEditView.vue'),
+        props: true,
+        meta: { title: 'Edit product' },
       },
     ],
   },
@@ -59,7 +79,8 @@ router.beforeEach((to) => {
   return true
 })
 
-router.afterEach((to) => {
+router.afterEach((to, from) => {
+  updateFlashOnRouteChange(to, from)
   document.title = to.meta.title ? `${to.meta.title} · ${APP_NAME}` : APP_NAME
 })
 
