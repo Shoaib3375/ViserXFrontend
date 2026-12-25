@@ -5,6 +5,7 @@ Vue 3 admin dashboard for the VISER X Software Engineer (Mid Level) practical as
 ## Features
 
 - Sign in and log out with JWT; protected routes with redirects back to the page you wanted
+- Access token kept in memory only; the session survives reloads through an `HttpOnly` refresh-token cookie and is renewed silently when the token expires
 - Dashboard with the total number of products and categories and the five most recent products
 - Product list showing name, description, price, **category name** and actions, with pagination
 - Create and edit products with a category dropdown, client-side checks and per-field API validation errors
@@ -40,25 +41,27 @@ cp .env.example .env          # PowerShell: Copy-Item .env.example .env
 
 ## Environment configuration
 
-The app reads one variable:
-
 | Variable | Default | Purpose |
 |---|---|---|
-| `VITE_API_BASE_URL` | `http://127.0.0.1:8000/api` | Base URL of the Laravel API, including `/api`, without a trailing slash |
+| `VITE_API_BASE_URL` | `/api` | Base URL the browser uses for API calls. Keep `/api`, so calls go through the same-origin proxy that the refresh cookie needs |
+| `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8000` | Where the dev and preview servers forward `/api` (the Laravel API). Only `vite.config.js` reads it; it is not shipped to the browser |
 
 ```dotenv
-VITE_API_BASE_URL=http://127.0.0.1:8000/api
+VITE_API_BASE_URL=/api
+VITE_API_PROXY_TARGET=http://127.0.0.1:8000
 ```
 
-If the variable is missing, the app falls back to the default above. Vite reads `.env` files when the dev server or build starts, so restart `npm run dev` after editing them. `VITE_` variables are embedded in the built JavaScript, so never put secrets in them.
+If a variable is missing, the default above applies. Vite reads `.env` files when the dev server or build starts, so restart `npm run dev` after editing them. `VITE_` variables are embedded in the built JavaScript, so never put secrets in them.
 
 ### Connecting to the backend API
 
 1. Start the API and its queue worker (`php artisan serve` and `php artisan queue:work` in the backend folder).
-2. Set `VITE_API_BASE_URL` to the API address. For example, if port 8000 is taken and you start the API with `php artisan serve --port=8010`, use `http://127.0.0.1:8010/api`.
-3. The browser calls the API directly, so the API must allow this app's origin through CORS. The backend's `FRONTEND_URL` defaults to `http://localhost:5173,http://127.0.0.1:5173`, which matches `npm run dev`. To use `npm run preview` (port 4173) or another address, add that origin to `FRONTEND_URL` in the backend's `.env`, for example `FRONTEND_URL=http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173`.
+2. Point the proxy at it with `VITE_API_PROXY_TARGET`. For example, if port 8000 is taken and you start the API with `php artisan serve --port=8010`, use `http://127.0.0.1:8010`.
+3. Open the app at `http://localhost:5173`. The browser only talks to the Vite server, which forwards `/api` to Laravel, so the app and the API share one origin. The refresh cookie is first-party and CORS is not involved.
 
-The dev server uses port 5173 with `strictPort`, so it fails to start instead of silently moving to a port that CORS would reject.
+If you set `VITE_API_BASE_URL` to an absolute URL instead, the API must be on the same site (the same host name, any port), and the backend's `FRONTEND_URL` must list this app's origin. The API refuses login requests from other sites, and the `SameSite=Strict` refresh cookie is never sent across sites.
+
+The dev server uses port 5173 and the preview server 4173, both with `strictPort`, so they fail to start instead of silently moving to another port.
 
 ## Running
 
@@ -72,37 +75,38 @@ Sign in with the demo account that the backend's seeder creates for local use: *
 
 ```bash
 npm run build      # outputs static files to dist/
-npm run preview    # serves dist/ at http://localhost:4173 to check the build
+npm run preview    # serves dist/ at http://localhost:4173, with the same /api proxy
 ```
 
-The app uses HTML5 history routing (`/products/12/edit`). When you deploy `dist/` to a web server, rewrite unknown paths to `index.html`.
+To deploy, serve `dist/` and the Laravel API from the same origin over HTTPS, for example with a reverse proxy that sends `/api` to Laravel and everything else to `dist/`. The app uses HTML5 history routing (`/products/12/edit`), so unknown paths must fall back to `index.html`.
+
+The build adds a Content-Security-Policy `<meta>` tag that only allows scripts, styles and API calls from the app's own origin. Browsers ignore `frame-ancestors` in a `<meta>` tag, so also send `Content-Security-Policy: frame-ancestors 'none'` (or `X-Frame-Options: DENY`) as an HTTP header from the web server.
 
 ## Authentication (JWT)
 
-1. **Sign in.** The login form posts `email` and `password` to `POST /api/login`. The API returns `access_token`, `token_type` (`bearer`), `expires_in` (seconds) and the user.
-2. **Session state.** `src/composables/useAuth.js` keeps the token and user in reactive state shared across the app, and `src/services/tokenStore.js` mirrors the token to `localStorage` so a page reload keeps you signed in. After a reload the layout calls `GET /api/me` to show your name.
-3. **Every request.** `src/services/api.js` is the only Axios instance. Its request interceptor adds `Authorization: Bearer <token>` to every call.
-4. **Protected routes.** Routes under the admin layout have `meta.requiresAuth`. A global `beforeEach` guard sends visitors without a valid token to `/login?redirect=<path>`, and after signing in they return to that page. The guard decodes the token's `exp` claim, without verifying the signature, to notice an expired token before calling the API. The server remains the authority on whether a token is valid.
-5. **Expired or invalid tokens.** If the API answers `401` to any request except login and logout, the response interceptor clears the session and redirects to `/login?expired=1`, and the login page explains that the session expired. The interceptor reports the 401 to a handler registered in `main.js`, so the API module never imports the router.
-6. **Logout.** **Log out** calls `POST /api/logout`, which blacklists the token on the server, and then clears the local session even if that request fails, for example when the token had already expired.
-
-The backend has no refresh-token endpoint. When the token's lifetime (`JWT_TTL`, 60 minutes by default) ends, you sign in again.
+1. **Sign in.** The login form posts `email` and `password` to `POST /api/login`. The JSON response holds a 15-minute access token (`access_token`, `expires_in`) and the user. The same response sets the refresh token as an `HttpOnly` cookie, which this code never sees.
+2. **Session state.** `src/services/tokenStore.js` keeps the access token in memory only. `src/composables/useAuth.js` holds the user and the login, refresh and logout logic.
+3. **Every request.** `src/services/api.js` is the only Axios instance. Its request interceptor adds `Authorization: Bearer <access token>` to every call.
+4. **Page loads.** A reload clears memory, so the first navigation calls `POST /api/refresh`. The browser attaches the cookie, and the API answers with a new access token and a new cookie. Without a valid cookie, protected routes redirect to `/login?redirect=<path>`, and after signing in you return to that page.
+5. **Expiry.** Before each navigation, the router guard checks the token's `exp` claim (decoded without verifying the signature; the server stays the authority). An expired token is renewed before the page loads. If an API call still gets a `401`, the response interceptor renews the token once and replays the request.
+6. **No overlapping refreshes.** Each refresh token works only once, so refreshes never run in parallel. Callers in a tab share one request, and the Web Locks API makes tabs take turns.
+7. **Session over.** When renewal fails (the refresh token expired, was revoked, or was reused), the session is cleared and the app redirects to `/login?expired=1` with a "session expired" notice.
+8. **Logout.** **Log out** calls `POST /api/logout`, renewing an expired access token first. The server blacklists the access token, revokes the refresh token and deletes the cookie. The local session is cleared even if the request fails.
 
 ### Token storage and its limits
 
-The token is kept in memory and in `localStorage`. This is simple and survives reloads, but `localStorage` is **not** protected from cross-site scripting (XSS). Any script that runs on this origin, such as an injected script or a compromised dependency, can read the token and use it until it expires or is logged out.
+| Token | Where it lives | Readable by page scripts | Lifetime |
+|---|---|---|---|
+| Access token (JWT) | memory only: not in `localStorage`, `sessionStorage` or a readable cookie | yes, while the page is open | 15 minutes |
+| Refresh token | `HttpOnly; SameSite=Strict; Path=/api` cookie, `Secure` over HTTPS | **no** | 7 days, replaced on every use |
 
-What this app does to limit the risk:
+What this protects against:
 
-- API data is always rendered with Vue's escaped text interpolation. There is no `v-html` anywhere.
-- Tokens are short-lived (60 minutes by default), and logging out revokes the token on the server.
-- The token is only sent in the `Authorization` header, never in URLs or cookies.
+- **Stolen tokens.** Nothing long-lived is in browser storage that a script could copy. A leaked access token stops working within 15 minutes, and a copied refresh token is detected the first time both copies are used, which ends every session of that user.
+- **CSRF.** The cookie is `SameSite=Strict`, the API rejects cross-site requests to register, login, refresh and logout, and it accepts access tokens only in the `Authorization` header, never from cookies or URLs.
+- **Rendered content.** API data is always rendered with Vue's escaped text interpolation. There is no `v-html` anywhere, and production builds carry a Content-Security-Policy.
 
-What a production deployment should add:
-
-- HTTPS everywhere and a strict Content-Security-Policy that blocks inline and third-party scripts.
-- Regular dependency audits.
-- For stronger protection, move the token into an `HttpOnly`, `Secure`, `SameSite` cookie issued by the API, which page scripts cannot read. That requires CSRF protection and a backend change.
+What it cannot protect against: a script running inside the page through an XSS bug can still act as the signed-in user while the page is open. It can call the API through the app, or read the in-memory access token if it can reach it. `HttpOnly` cookies limit how long a stolen session lasts and where it can be used; they do not make XSS harmless. Preventing XSS matters most: escaped output, the CSP, HTTPS and regular dependency audits.
 
 ## Pages
 
@@ -122,14 +126,14 @@ What a production deployment should add:
 
 ```text
 src/
-  main.js                 creates the app, registers the router and the 401 handler
-  router/index.js         routes and the authentication guard
+  main.js                 creates the app, registers the router and the session handlers
+  router/index.js         routes, the authentication guard and session restore on page load
   services/
-    api.js                the Axios instance and its interceptors
-    tokenStore.js         token in memory + localStorage
+    api.js                the Axios instance: Bearer header, renew-and-replay on 401
+    tokenStore.js         the access token, in memory only
     auth.js, products.js, categories.js   one function per API endpoint
   composables/
-    useAuth.js            session state: login, logout, fetchMe
+    useAuth.js            session state: login, refresh, logout, fetchMe
     useFlash.js           success/error messages that survive a redirect
     usePaginatedList.js   loads a page of results and keeps ?page= in the URL
   layouts/AppLayout.vue   sidebar, top bar with the user's name and Log out
@@ -139,12 +143,19 @@ src/
                           LoadingSpinner, IconSpinner, PageHeader
   utils/                  errors (API messages, 422 fields), format (prices),
                           jwt (exp check), redirect (safe redirects), validation
+vite.config.js            /api proxy for dev and preview, production CSP
 ```
 
 ## Verification
 
 - `npm run build` completes without errors or warnings.
-- The full flow was exercised in Microsoft Edge with a Playwright script against the real API and a MySQL database. It covered sign-in, dashboard totals, the product list with category names and pagination, validation messages, creating, editing and deleting a product (with the confirmation dialog), the not-found page, creating a category (with a duplicate name rejected by the API), editing it, the 409 message for a category that still has products, deleting an empty category, the mobile menu, logout, and that every protected API call carried the Bearer token. A separate check confirmed that a token revoked by logout sends the user to the login page with the "session expired" notice.
+- A Playwright script drove the full flow in Microsoft Edge against the real API and a MySQL database. It covered sign-in, dashboard totals, the product list with category names and pagination, validation messages, creating, editing and deleting a product (with the confirmation dialog), the not-found page, creating a category (with a duplicate name rejected by the API), editing it, the 409 message for a category that still has products, deleting an empty category, the mobile menu, logout, and that every protected API call carried the Bearer token.
+- A second script checked the token handling with the API set to 1-minute access tokens:
+  - The refresh cookie is `HttpOnly`, `SameSite=Strict` and limited to `/api`, and no token is readable through `document.cookie`, `localStorage` or `sessionStorage`.
+  - A reload restores the session, and two tabs loading at once both stay signed in.
+  - An expired token is renewed before navigating, and a request that got a 401 is renewed and replayed.
+  - Logout deletes the cookie, and a later reload does not restore the session.
+- The production build, served by `npm run preview`, was used across the main screens with no Content-Security-Policy violations or script errors. A deliberately injected inline script was blocked and reported.
 
 ## AI usage
 
